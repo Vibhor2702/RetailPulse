@@ -1,0 +1,323 @@
+version: 2
+
+models:
+
+  - name: dim_dates
+    description: >
+      Date dimension spanning 2016–2030. Generated via date_spine_generator macro.
+      Contains day, week, month, quarter, and year attributes plus relative flags.
+      No source dependency — always a full-refresh table.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: date_sk
+        description: Integer surrogate key (YYYYMMDD format) for fast joins.
+        data_type: number
+        constraints:
+          - type: not_null
+          - type: primary_key
+        tests: [not_null, unique]
+      - name: full_date
+        description: Calendar date.
+        data_type: date
+        constraints:
+          - type: not_null
+      - name: day_name
+        data_type: varchar
+      - name: is_weekend
+        data_type: boolean
+        constraints:
+          - type: not_null
+
+  - name: dim_customers
+    description: >
+      Customer dimension at customer_unique_id grain. Enriched with CLV metrics,
+      RFM segment, and geographic region. Full-refresh — rebuilt on every dbt run.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: customer_sk
+        description: Surrogate key (MD5 of customer_unique_id).
+        data_type: varchar
+        constraints:
+          - type: not_null
+          - type: primary_key
+        tests: [not_null, unique]
+      - name: customer_unique_id
+        description: True unique customer identifier (natural key from Olist).
+        data_type: varchar
+        constraints:
+          - type: not_null
+        tests: [not_null, unique]
+      - name: customer_state
+        data_type: varchar
+      - name: customer_region
+        data_type: varchar
+        tests:
+          - accepted_values:
+              values: [Norte, Nordeste, Sul, Sudeste, Centro-Oeste, Unknown]
+      - name: total_lifetime_revenue
+        data_type: float
+        tests:
+          - assert_not_negative
+      - name: customer_segment
+        data_type: varchar
+        tests:
+          - accepted_values:
+              values: [Champions, Loyal Customers, Recent Customers, Promising, At Risk, Lost, Needs Attention]
+              quote: true
+      - name: is_active
+        data_type: boolean
+        constraints:
+          - type: not_null
+      - name: dbt_updated_at
+        data_type: timestamp_tz
+        constraints:
+          - type: not_null
+
+  - name: dim_sellers
+    description: >
+      Seller dimension enriched with performance tier and KPIs.
+      Point-in-time history available via SNAPSHOTS.SCD_SELLERS.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: seller_sk
+        data_type: varchar
+        constraints:
+          - type: not_null
+          - type: primary_key
+        tests: [not_null, unique]
+      - name: seller_id
+        data_type: varchar
+        constraints:
+          - type: not_null
+        tests: [not_null, unique]
+      - name: seller_tier
+        data_type: varchar
+        tests:
+          - accepted_values:
+              values: [Gold, Silver, Bronze]
+      - name: total_gmv
+        data_type: float
+        tests:
+          - assert_not_negative
+      - name: is_active
+        data_type: boolean
+        constraints:
+          - type: not_null
+      - name: dbt_updated_at
+        data_type: timestamp_tz
+
+  - name: dim_products
+    description: Product catalogue with PT→EN category mapping and physical attributes.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: product_sk
+        data_type: varchar
+        constraints:
+          - type: not_null
+          - type: primary_key
+        tests: [not_null, unique]
+      - name: product_id
+        data_type: varchar
+        constraints:
+          - type: not_null
+        tests: [not_null, unique]
+      - name: product_department
+        data_type: varchar
+      - name: dbt_updated_at
+        data_type: timestamp_tz
+
+  - name: dim_geolocation
+    description: Brazilian ZIP code centroid with state and region mapping.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: geo_sk
+        data_type: varchar
+        constraints:
+          - type: not_null
+          - type: primary_key
+        tests: [not_null, unique]
+      - name: zip_code_prefix
+        data_type: varchar
+        constraints:
+          - type: not_null
+        tests: [not_null, unique]
+      - name: region
+        data_type: varchar
+        tests:
+          - accepted_values:
+              values: [Norte, Nordeste, Sul, Sudeste, Centro-Oeste, Unknown]
+      - name: dbt_updated_at
+        data_type: timestamp_tz
+
+  - name: fct_orders
+    description: >
+      Central order fact table. One row per order. Incremental merge with 3-day
+      lookback predicate. Contains GMV, payment, and delivery performance metrics.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: order_sk
+        data_type: varchar
+        constraints:
+          - type: not_null
+          - type: primary_key
+        tests: [not_null, unique]
+      - name: order_id
+        data_type: varchar
+        constraints:
+          - type: not_null
+        tests: [not_null, unique]
+      - name: customer_sk
+        data_type: varchar
+      - name: order_status
+        data_type: varchar
+        constraints:
+          - type: not_null
+      - name: gross_order_value
+        data_type: float
+        tests:
+          - assert_not_negative
+      - name: is_late_delivery
+        data_type: boolean
+      - name: order_date
+        data_type: date
+        constraints:
+          - type: not_null
+      - name: dbt_updated_at
+        data_type: timestamp_tz
+        constraints:
+          - type: not_null
+
+  - name: fct_order_items
+    description: Order line items with product and seller context. Incremental merge.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: order_item_sk
+        data_type: varchar
+        constraints:
+          - type: not_null
+          - type: primary_key
+        tests: [not_null, unique]
+      - name: order_id
+        data_type: varchar
+        constraints:
+          - type: not_null
+      - name: item_price
+        data_type: float
+        tests:
+          - assert_not_negative
+      - name: dbt_updated_at
+        data_type: timestamp_tz
+
+  - name: fct_reviews
+    description: >
+      Customer reviews enriched with Snowflake Cortex sentiment scores.
+      One row per order (most recent review). Incremental merge.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: review_sk
+        data_type: varchar
+        constraints:
+          - type: not_null
+          - type: primary_key
+        tests: [not_null, unique]
+      - name: review_id
+        data_type: varchar
+        constraints:
+          - type: not_null
+      - name: order_id
+        data_type: varchar
+        constraints:
+          - type: not_null
+        tests: [not_null, unique]
+      - name: review_score
+        data_type: number
+        tests:
+          - dbt_expectations.expect_column_values_to_be_between:
+              min_value: 1
+              max_value: 5
+      - name: cortex_sentiment_score
+        data_type: float
+        description: "Cortex sentiment score (-1 to +1). NULL when no comment text present."
+      - name: cortex_sentiment_label
+        data_type: varchar
+        tests:
+          - accepted_values:
+              values: [POSITIVE, NEGATIVE, NEUTRAL]
+              where: "cortex_sentiment_label IS NOT NULL"
+      - name: dbt_updated_at
+        data_type: timestamp_tz
+
+  - name: fct_payments
+    description: Payment records at (order_id, payment_sequential) grain. Incremental merge.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: payment_sk
+        data_type: varchar
+        constraints:
+          - type: not_null
+          - type: primary_key
+        tests: [not_null, unique]
+      - name: order_id
+        data_type: varchar
+        constraints:
+          - type: not_null
+      - name: payment_value
+        data_type: float
+        tests:
+          - assert_not_negative
+      - name: dbt_updated_at
+        data_type: timestamp_tz
+
+  - name: fct_clickstream
+    description: >
+      Clickstream events from Snowpipe Streaming with session context.
+      High-volume fact — incremental with 1-day predicate.
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: event_sk
+        data_type: varchar
+        constraints:
+          - type: not_null
+          - type: primary_key
+        tests: [not_null, unique]
+      - name: event_id
+        data_type: varchar
+        constraints:
+          - type: not_null
+      - name: session_id
+        data_type: varchar
+        constraints:
+          - type: not_null
+      - name: event_type
+        data_type: varchar
+        constraints:
+          - type: not_null
+        tests:
+          - accepted_values:
+              values: [page_view, add_to_cart, remove_from_cart, checkout, purchase]
+      - name: event_date
+        data_type: date
+        constraints:
+          - type: not_null
+      - name: dbt_updated_at
+        data_type: timestamp_tz

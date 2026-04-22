@@ -1,0 +1,65 @@
+# RetailPulse — dbt profiles.yml template
+# Copy this file to ~/.dbt/profiles.yml and fill in your credentials.
+# NEVER commit the real profiles.yml (it's in .gitignore).
+# In CI, credentials are passed via environment variables.
+
+retailpulse:
+  target: dev
+
+  outputs:
+
+    # Developer local target — writes to personal DEV schema
+    dev:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+      role: RETAILPULSE_ENGINEER
+      warehouse: WH_TRANSFORM
+      database: RETAILPULSE_TRANSFORM
+      schema: "DEV_{{ env_var('USER', 'local') | upper }}"   # e.g. DEV_VIBHOR
+      threads: 4
+      client_session_keep_alive: false
+      query_tag: "dbt_dev"
+
+    # CI target — slim builds on PRs, isolated CI schema
+    ci:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+      role: RETAILPULSE_CI
+      warehouse: WH_TRANSFORM
+      database: RETAILPULSE_TRANSFORM
+      schema: "CI_{{ env_var('GITHUB_RUN_ID', 'local') }}"   # isolated per CI run
+      threads: 8
+      client_session_keep_alive: false
+      query_tag: "dbt_ci"
+
+    # Staging target — full run on merge to main
+    staging:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+      role: RETAILPULSE_ENGINEER
+      warehouse: WH_TRANSFORM
+      database: RETAILPULSE_TRANSFORM
+      schema: staging
+      threads: 8
+      client_session_keep_alive: false
+      query_tag: "dbt_staging"
+
+    # Production target — manual approval gate only
+    prod:
+      type: snowflake
+      account: "{{ env_var('SNOWFLAKE_ACCOUNT') }}"
+      user: "{{ env_var('SNOWFLAKE_USER') }}"
+      password: "{{ env_var('SNOWFLAKE_PASSWORD') }}"
+      role: RETAILPULSE_PROD_DEPLOY
+      warehouse: WH_TRANSFORM_PROD
+      database: RETAILPULSE_PROD
+      schema: core                  # overridden per model by get_custom_schema macro
+      threads: 8
+      client_session_keep_alive: false
+      query_tag: "dbt_prod"

@@ -1,0 +1,51 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+profiles.yml
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+dist/
+build/
+*.egg-info/
+.eggs/
+pip-wheel-metadata/
+*.log
+
+# dbt
+retailpulse_dbt/target/
+retailpulse_dbt/logs/
+retailpulse_dbt/dbt_packages/
+retailpulse_dbt/.user.yml
+
+# Data files (Olist CSVs are downloaded at runtime)
+data/
+*.csv
+!seeds/*.csv
+
+# Airflow
+orchestration/airflow/logs/
+orchestration/airflow/.airflow/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# CI artifacts
+prod_artifacts/

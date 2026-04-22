@@ -1,0 +1,16 @@
+packages:
+  # Core dbt utility macros (generate_surrogate_key, date_spine, pivot, etc.)
+  - package: dbt-labs/dbt_utils
+    version: [">=1.3.0", "<2.0.0"]
+
+  # Extended test macros (expect_column_values_to_be_between, expect_row_count, etc.)
+  - package: calogica/dbt_expectations
+    version: [">=0.10.0", "<1.0.0"]
+
+  # Data observability: anomaly detection, run monitoring, Slack alerts
+  - package: elementary-data/elementary
+    version: [">=0.16.0", "<1.0.0"]
+
+  # dbt audit helper — compare results between runs (useful for validating incremental models)
+  - package: dbt-labs/audit_helper
+    version: [">=0.12.0", "<1.0.0"]

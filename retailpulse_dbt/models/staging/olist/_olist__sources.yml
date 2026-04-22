@@ -1,0 +1,114 @@
+version: 2
+
+sources:
+  - name: olist
+    description: >
+      Olist Brazilian E-Commerce dataset loaded via Snowpipe into RETAILPULSE_RAW.OLIST.
+      Source: https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce
+      ~100k orders from September 2016 to October 2018.
+    database: RETAILPULSE_RAW
+    schema: OLIST
+    loader: snowpipe
+    loaded_at_field: _loaded_at
+
+    freshness:
+      warn_after:  { count: 24, period: hour }
+      error_after: { count: 48, period: hour }
+
+    tables:
+      - name: orders_raw
+        description: One row per order. Core fact linking customers to their purchases.
+        identifier: ORDERS_RAW
+        columns:
+          - name: order_id
+            description: Unique order identifier.
+            tests: [not_null, unique]
+          - name: customer_id
+            description: Customer identifier (links to customers_raw).
+            tests: [not_null]
+          - name: order_status
+            description: "Order lifecycle status: created, approved, processing, shipped, delivered, canceled, unavailable."
+          - name: order_purchase_timestamp
+            description: Timestamp when the customer placed the order.
+            tests: [not_null]
+          - name: order_estimated_delivery_date
+            description: Expected delivery date shown to customer at purchase time.
+
+      - name: customers_raw
+        description: Customer dimension. Note — one customer_id per order, customer_unique_id deduplicates real customers.
+        identifier: CUSTOMERS_RAW
+        freshness:
+          warn_after: { count: 48, period: hour }
+        columns:
+          - name: customer_id
+            description: Order-scoped customer key (not unique across orders).
+            tests: [not_null, unique]
+          - name: customer_unique_id
+            description: True unique customer identifier — use for customer-level analytics.
+            tests: [not_null]
+
+      - name: order_items_raw
+        description: One row per order line item. An order can have multiple items from different sellers.
+        identifier: ORDER_ITEMS_RAW
+        columns:
+          - name: order_id
+            tests: [not_null]
+          - name: order_item_id
+            description: Position of item within the order (1, 2, 3...).
+            tests: [not_null]
+          - name: product_id
+            tests: [not_null]
+          - name: seller_id
+            tests: [not_null]
+
+      - name: order_payments_raw
+        description: Payment records per order. An order can be paid via multiple methods or installments.
+        identifier: ORDER_PAYMENTS_RAW
+        columns:
+          - name: order_id
+            tests: [not_null]
+          - name: payment_sequential
+            description: Payment sequence number for multi-payment orders.
+          - name: payment_type
+            description: "Payment method: credit_card, boleto, voucher, debit_card."
+          - name: payment_value
+            description: Value of this payment record in BRL.
+
+      - name: order_reviews_raw
+        description: Customer reviews submitted after delivery. Not all orders have reviews.
+        identifier: ORDER_REVIEWS_RAW
+        freshness:
+          warn_after: { count: 48, period: hour }
+        columns:
+          - name: review_id
+            tests: [not_null]
+          - name: order_id
+            tests: [not_null]
+          - name: review_score
+            description: "Star rating from 1 (worst) to 5 (best)."
+
+      - name: products_raw
+        description: Product catalogue. ~33k distinct products.
+        identifier: PRODUCTS_RAW
+        freshness:
+          warn_after: { count: 72, period: hour }
+        columns:
+          - name: product_id
+            tests: [not_null, unique]
+
+      - name: sellers_raw
+        description: Seller dimension. ~3k sellers on the Olist marketplace.
+        identifier: SELLERS_RAW
+        freshness:
+          warn_after: { count: 72, period: hour }
+        columns:
+          - name: seller_id
+            tests: [not_null, unique]
+
+      - name: geolocation_raw
+        description: >
+          Brazilian ZIP code → lat/lng/city/state mapping. ~1M rows with duplicates
+          (multiple lat/lng per ZIP). Deduplicated in stg_olist__geolocation.
+        identifier: GEOLOCATION_RAW
+        freshness:
+          warn_after: { count: 72, period: hour }

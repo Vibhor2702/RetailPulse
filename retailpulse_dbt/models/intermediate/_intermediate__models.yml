@@ -1,0 +1,64 @@
+version: 2
+
+models:
+  - name: int_orders__enriched
+    description: >
+      Orders joined with customer and seller context. Central intermediate model —
+      referenced by all core mart models. Materialized as ephemeral.
+    columns:
+      - name: order_id
+        tests: [not_null, unique]
+      - name: customer_unique_id
+        tests: [not_null]
+
+  - name: int_order_items__with_product
+    description: Order line items enriched with product and category information.
+    columns:
+      - name: order_id
+        tests: [not_null]
+      - name: order_item_id
+        tests: [not_null]
+
+  - name: int_payments__aggregated
+    description: Payment records rolled up to order grain. One row per order.
+    columns:
+      - name: order_id
+        tests: [not_null, unique]
+      - name: total_payment_value
+        tests:
+          - assert_not_negative
+
+  - name: int_reviews__with_sentiment
+    description: >
+      Reviews enriched with Snowflake Cortex sentiment scores.
+      Includes deduplication logic — only the most recent review per order is kept.
+    columns:
+      - name: review_id
+        tests: [not_null, unique]
+      - name: order_id
+        tests: [not_null, unique]
+      - name: cortex_sentiment_score
+        description: Cortex sentiment score (-1 to +1). NULL if comment is absent.
+
+  - name: int_sellers__performance
+    description: Seller-level KPIs computed from orders and reviews. One row per seller.
+    columns:
+      - name: seller_id
+        tests: [not_null, unique]
+
+  - name: int_customers__lifetime_value
+    description: Customer-level aggregates including CLV and RFM signals. One row per customer_unique_id.
+    columns:
+      - name: customer_unique_id
+        tests: [not_null, unique]
+      - name: total_lifetime_revenue
+        tests:
+          - assert_not_negative
+
+  - name: int_clickstream__sessionized
+    description: >
+      Clickstream events with session-level attribution: session sequence number,
+      session outcome (converted or not), and first/last event timestamps per session.
+    columns:
+      - name: event_id
+        tests: [not_null, unique]

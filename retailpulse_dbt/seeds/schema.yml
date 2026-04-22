@@ -1,0 +1,86 @@
+version: 2
+
+seeds:
+
+  - name: product_category_mapping
+    description: >
+      Translation table mapping Portuguese Olist product category names to
+      English labels and a high-level department rollup. Used in dim_products
+      to standardize categories for BI consumption.
+    columns:
+      - name: category_name_pt
+        description: Original Portuguese category name from the Olist dataset.
+        tests:
+          - not_null
+          - unique
+      - name: category_name_en
+        description: English translation of the category.
+        tests:
+          - not_null
+      - name: department
+        description: >
+          High-level department rollup (Electronics, Fashion, Home & Garden, etc.).
+          Used for aggregated reporting in marts/finance and marts/marketing.
+        tests:
+          - not_null
+          - accepted_values:
+              values:
+                - Electronics
+                - Fashion
+                - Home & Garden
+                - Sports & Outdoors
+                - Health & Beauty
+                - Books & Media
+                - Toys & Games
+                - Food & Grocery
+                - Automotive
+                - Office & Stationery
+                - Pets
+                - Baby & Kids
+                - Other
+
+  - name: payment_type_labels
+    description: >
+      Lookup table for Olist payment type codes → human-readable labels.
+      Also tracks whether the payment method is digital and supports installments.
+    columns:
+      - name: payment_type_code
+        description: Raw payment type code from olist_order_payments_dataset.csv.
+        tests:
+          - not_null
+          - unique
+      - name: payment_type_label
+        description: Human-readable payment type label for BI display.
+        tests:
+          - not_null
+      - name: is_digital
+        description: "True if the payment method is fully digital (no physical document)."
+      - name: allows_installments
+        description: "True if this payment method supports multiple installments."
+
+  - name: brazil_states
+    description: >
+      Brazilian state reference data with region groupings (Norte, Nordeste,
+      Sul, Sudeste, Centro-Oeste). Joined in dim_customers, dim_sellers,
+      and dim_geolocation to add region-level analytics.
+    columns:
+      - name: state_abbr
+        description: Two-letter state abbreviation (e.g. SP, RJ).
+        tests:
+          - not_null
+          - unique
+      - name: state_name
+        description: Full state name in Portuguese.
+        tests:
+          - not_null
+      - name: region
+        description: Brazilian geographic region.
+        tests:
+          - not_null
+          - accepted_values:
+              values:
+                - Norte
+                - Nordeste
+                - Sul
+                - Sudeste
+                - Centro-Oeste

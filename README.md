@@ -1,0 +1,432 @@
+# RetailPulse — E-Commerce Analytics Platform
+
+> End-to-end e-commerce analytics project built on **Snowflake + dbt**.
+> Uses real marketplace data plus synthetic clickstream events to model a modern warehouse pipeline.
+
+---
+
+## What This Is
+
+A production-grade end-to-end analytics platform for a Brazilian e-commerce marketplace (using the real [Olist public dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce)).
+
+The project includes environment separation, RBAC, incremental models, SCD2 snapshots, semantic metrics, Cortex enrichment, data quality monitoring, and CI/CD.
+
+---
+
+## Architecture Overview
+
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         DATA SOURCES                                        │
+│   Olist CSVs (batch)                   Synthetic clickstream (streaming)   │
+│   100k real orders · Kaggle            Faker-generated events · ~2 RPS     │
+└───────────────┬───────────────────────────────────┬───────────────────────┘
+                │                                   │
+                ▼                                   ▼
+┌──────────────────────────┐         ┌──────────────────────────────────────┐
+│   INGESTION (Python)     │         │   INGESTION (Snowpipe Streaming SDK) │
+│   PUT → Internal Stage   │         │   Channel → EVENTS_RAW (no stage)   │
+│   REST trigger → Snowpipe│         │   Append-only Stream + Task (1 min) │
+└───────────┬──────────────┘         └──────────────┬───────────────────────┘
+            │                                       │
+            ▼                                       ▼
+┌───────────────────────────────────────────────────────────────────────────┐
+│                    RETAILPULSE_RAW (Snowflake)                            │
+│  OLIST schema                      CLICKSTREAM schema                     │
+│  orders_raw, customers_raw,        events_raw → events_processed         │
+│  products_raw, sellers_raw, ...    (cleaned by Snowflake Task)           │
+└───────────────────────────┬───────────────────────────────────────────────┘
+                            │
+                            ▼
+┌───────────────────────────────────────────────────────────────────────────┐
+│                      dbt TRANSFORMATIONS                                  │
+│                                                                           │
+│  staging/      → view    1:1 source mapping, type casting, renaming      │
+│  intermediate/ → ephemeral  Business logic, joins, Cortex AI sentiment   │
+│  marts/core/   → incremental  Star schema: dim_* + fct_* (merge + pred) │
+│  marts/marketing/ → table  Cohorts, RFM, funnel                         │
+│  marts/finance/   → table  Revenue, payables, refunds, GMV              │
+│  semantic/     → MetricFlow  Centralized metric definitions              │
+│                                                                           │
+│  + dbt tests · contracts · snapshots (SCD2) · elementary observability  │
+└───────────────────────────┬───────────────────────────────────────────────┘
+                            │
+              ┌─────────────┼──────────────┐
+              ▼             ▼              ▼
+┌────────────────┐  ┌──────────────┐  ┌────────────────────────┐
+│ Streamlit in   │  │ Dynamic Table│  │  dbt Semantic Layer    │
+│ Snowflake      │  │ (5-min lag)  │  │  (MetricFlow metrics)  │
+│ 5-page dashboard│  │ Real-time KPIs│  │  GMV · AOV · CLV · NPS │
+└────────────────┘  └──────────────┘  └────────────────────────┘
+```
+
+---
+
+## Tech Stack
+
+| Layer | Tool | Why |
+|---|---|---|
+| **Warehouse** | Snowflake | Industry standard; Snowpipe Streaming, Dynamic Tables, Cortex AI |
+| **Transformation** | dbt Core | Analytics engineering best practices; incremental, snapshots, semantic layer |
+| **Batch Ingestion** | Python + Snowpipe | REST-triggered Snowpipe; no cloud storage dependency |
+| **Streaming** | Snowpipe Streaming SDK | Sub-second latency; row-level API; no file staging |
+| **CDC** | Snowflake Streams + Tasks | Native CDC on raw tables; event-driven processing |
+| **Real-time views** | Snowflake Dynamic Tables | Declarative, auto-refreshing aggregations (5-min lag) |
+| **AI enrichment** | Snowflake Cortex | `CORTEX.SENTIMENT()` on reviews; no data movement |
+| **Data quality** | dbt tests + Elementary | Generic, singular, and dbt-expectations tests; anomaly detection |
+| **CI/CD** | GitHub Actions | Slim CI (state-based), staging deploy, prod with approval gate |
+| **Dashboard** | Streamlit in Snowflake | Native Snowflake app; inherits RBAC session |
+| **Orchestration** | Airflow + Cosmos | Optional DAG for batch pipeline scheduling |
+
+---
+
+## Dataset
+
+**Real data:** [Olist Brazilian E-Commerce Dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) — 100,000 orders placed between September 2016 and October 2018 across a Brazilian marketplace.
+
+**Synthetic data:** Clickstream events (page views, cart adds, checkouts, purchases) generated by `ingestion/streaming/event_generator.py` using Faker. The streaming *pipeline* is real; the event *source* is simulated (there's no actual website).
+
+| Source | Rows | Notes |
+|---|---|---|
+| orders | ~100k | Real orders with status, timestamps, delivery dates |
+| customers | ~100k | Real customer IDs with city/state |
+| order_items | ~113k | Line items, price, freight per seller |
+| order_payments | ~104k | Credit card, boleto, voucher breakdowns |
+| order_reviews | ~100k | Star ratings + Portuguese text comments |
+| products | ~33k | Dimensions, weights, category names (Portuguese) |
+| sellers | ~3k | Seller city/state |
+| geolocation | ~1M | ZIP → lat/lng (deduplicated to ~18k) |
+| clickstream | ∞ | Synthetic events generated locally |
+
+---
+
+## Project Structure
+
+```
+retailpulse/
+├── .github/workflows/
+│   ├── pr_ci.yml              # SQLFluff lint + slim dbt test on PRs
+│   ├── staging_deploy.yml     # Full dbt run on merge to main
+│   └── prod_deploy.yml        # Manual approval gate → prod promotion
+│
+├── snowflake/
+│   ├── setup/                 # Run once in order: 00 → 07
+│   │   ├── 00_admin_setup.sql      # Warehouses + resource monitor
+│   │   ├── 01_rbac_roles.sql       # Role hierarchy + grants
+│   │   ├── 02_databases_schemas.sql # RAW / TRANSFORM / PROD
+│   │   ├── 04_stages_pipes.sql     # Snowpipe for 8 Olist tables
+│   │   ├── 05_streams_tasks.sql    # CDC stream + 1-min task
+│   │   ├── 06_dynamic_tables.sql   # Real-time aggregations (5-min lag)
+│   │   └── 07_time_travel_policy.sql
+│   ├── raw_ddl/               # DDL for landing tables
+│   └── cortex/                # Cortex AI SQL scripts
+│
+├── ingestion/
+│   ├── batch/                 # download_olist.py → upload_to_stage.py → trigger_snowpipe.py
+│   └── streaming/             # event_generator.py → snowpipe_streaming_client.py
+│
+├── retailpulse_dbt/
+│   ├── models/
+│   │   ├── staging/           # stg_olist__* + stg_clickstream__events (views)
+│   │   ├── intermediate/      # int_* business logic (ephemeral)
+│   │   └── marts/
+│   │       ├── core/          # dim_* + fct_* (table / incremental with contracts)
+│   │       ├── marketing/     # cohorts, RFM, funnel
+│   │       └── finance/       # revenue, payables, GMV
+│   ├── seeds/                 # product_category_mapping, brazil_states, payment_type_labels
+│   ├── macros/                # generate_surrogate_key, date_spine_generator, safe_divide
+│   ├── snapshots/             # SCD2: scd_sellers, scd_product_pricing
+│   ├── tests/                 # Custom singular tests
+│   └── models/semantic/       # MetricFlow semantic models + _metrics.yml
+│
+├── streamlit/                 # Streamlit in Snowflake (5 pages)
+├── orchestration/airflow/     # Cosmos dbt DAG
+└── docs/adr/                  # Architecture Decision Records
+```
+
+---
+
+## Star Schema
+
+```
+                    dim_dates
+                        │
+dim_geolocation   dim_customers ── fct_orders ── fct_payments
+                        │              │
+                   dim_sellers    fct_order_items ── dim_products
+                                       │
+                                  fct_reviews (+ Cortex sentiment)
+                                  fct_clickstream (streaming)
+```
+
+---
+
+## dbt Model Layers
+
+| Layer | Materialization | Purpose |
+|---|---|---|
+| `staging/` | view | 1:1 with raw source. Rename columns, cast types, no business logic. |
+| `intermediate/` | ephemeral | Business logic and joins. Composes into marts at compile time — no redundant storage. |
+| `marts/core/dim_*` | table | Full-refresh dimensions. Small, fast to rebuild. |
+| `marts/core/fct_*` | incremental (merge) | Growing fact tables. Merge strategy with `incremental_predicates` limits scan to 3-day window. |
+| `marts/marketing/` | table | Aggregated marketing analytics. Full recompute for accuracy. |
+| `marts/finance/` | table | Revenue and financial rollups. |
+| `snapshots/` | snapshot (SCD2) | Seller and pricing history. Managed by `dbt snapshot`. |
+
+### Key dbt Features Used
+
+- **Incremental models** with `incremental_predicates` — limits merge scan to a 3-day window for Snowflake cost efficiency
+- **SCD Type 2 snapshots** — point-in-time seller and product pricing history
+- **dbt contracts** — column-type enforcement on all core mart models (catches breaking schema changes)
+- **MetricFlow semantic layer** — centralized metric definitions (GMV, AOV, CLV, on-time delivery rate)
+- **Elementary** — dbt-native data observability; anomaly detection on row counts and freshness
+- **dbt-expectations** — extended test library (value ranges, row count bounds)
+- **Slim CI** — `state:modified+` builds only changed models on PRs (30 seconds vs 20-minute full run)
+
+---
+
+## Snowflake Features Used
+
+| Feature | Where |
+|---|---|
+| **Snowpipe** (REST-triggered) | Batch ingestion of 8 Olist tables |
+| **Snowpipe Streaming SDK** | Real-time clickstream event ingestion |
+| **Streams** (append-only + standard) | CDC on EVENTS_RAW and ORDERS_RAW |
+| **Tasks** | 1-minute event processor; fires only when `SYSTEM$STREAM_HAS_DATA` |
+| **Dynamic Tables** | 5-minute lag real-time aggregations for Streamlit |
+| **Cortex AI** — SENTIMENT | Sentiment scoring on review text |
+| **Cortex AI** — COMPLETE | LLM-based product category classification |
+| **Cortex AI** — CLASSIFY_TEXT | Customer churn risk scoring |
+| **Time Travel** | 90-day retention on production facts; zero-copy clone for debugging |
+| **RBAC** | 5-role hierarchy: Admin → Engineer → Dev/CI, Analyst, Prod Deploy |
+| **Resource Monitor** | $400 credit cap to prevent runaway costs on trial account |
+| **Clustering** | Fact tables clustered by date_sk + entity_sk for partition pruning |
+
+---
+
+## Setup Guide
+
+### Prerequisites
+
+- Snowflake account (free 30-day trial at [snowflake.com](https://www.snowflake.com))
+  - **Important:** Use US West 2 (Oregon) or US East 1 region for Cortex AI support
+- Python 3.11+
+- dbt Core (`pip install dbt-snowflake`)
+- Kaggle account (for dataset download)
+
+### 1. Environment Variables
+
+```bash
+cp .env.example .env
+# Fill in your SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_PASSWORD
+# Fill in KAGGLE_USERNAME and KAGGLE_KEY
+```
+
+### 2. Snowflake Infrastructure
+
+Run scripts in order (as ACCOUNTADMIN for 00–01, SYSADMIN for 02+):
+
+```sql
+-- In Snowflake Worksheets or SnowSQL:
+-- Execute each file in snowflake/setup/ in numerical order
+-- 00 → 01 → 02 → (03 skipped — warehouses are in 00) → 04 → 05 → 06 → 07
+
+-- Then create raw tables:
+-- Execute snowflake/raw_ddl/olist_tables.sql
+-- Execute snowflake/raw_ddl/clickstream_events_raw.sql
+```
+
+### 3. Download and Ingest Olist Data
+
+```bash
+make setup          # Install Python dependencies
+make ingest-batch   # Download Olist CSVs → PUT to stage → trigger Snowpipe
+
+# Verify (takes ~2 min for Snowpipe to process):
+# Run the verification query at the bottom of snowflake/raw_ddl/olist_tables.sql
+```
+
+### 4. Start Streaming Ingestion
+
+```bash
+# In a separate terminal — runs until you stop it
+make stream-start   # Generates ~2 clickstream events/sec → Snowpipe Streaming
+```
+
+### 5. Run dbt
+
+```bash
+make install        # Install dbt packages (dbt-utils, elementary, etc.)
+make run            # Full dbt run: staging → marts
+make test           # Run all tests (generic + singular)
+make docs           # Generate documentation
+make serve          # Serve docs at localhost:8080
+```
+
+### 6. Run Cortex AI Enrichment
+
+```bash
+# Run in Snowflake Worksheets with WH_CORTEX warehouse:
+# snowflake/cortex/sentiment_enrichment.sql  (exploratory — runs on sample)
+# snowflake/cortex/product_classification.sql
+
+# The dbt model int_reviews__with_sentiment runs Cortex automatically during dbt run
+```
+
+### 7. Deploy Streamlit Dashboard
+
+In Snowsight (Snowflake UI):
+1. Navigate to **Streamlit** → **+ Streamlit App**
+2. Choose database: `RETAILPULSE_PROD`, schema: `CORE`
+3. Upload files from `streamlit/`
+4. Run as `RETAILPULSE_ANALYST` role
+
+---
+
+## dbt Commands Reference
+
+```bash
+# Development
+dbt compile                          # Compile without executing
+dbt run --select staging             # Run only staging models
+dbt run --select marts.core          # Run only core marts
+dbt test --select fct_orders         # Test a specific model
+dbt snapshot                         # Run SCD2 snapshots
+dbt source freshness                 # Check source freshness SLAs
+
+# Incremental
+dbt run --select fct_orders          # Incremental run (3-day predicate)
+dbt run --select fct_orders --full-refresh  # Force full rebuild
+
+# CI pattern (slim CI)
+dbt build --select state:modified+ --defer --state ./prod_artifacts/
+
+# Documentation
+dbt docs generate && dbt docs serve
+```
+
+---
+
+## CI/CD Workflow
+
+```
+Developer creates PR
+        │
+        ▼
+[pr_ci.yml]
+  1. SQLFluff lint → inline PR annotations
+  2. dbt compile (state:modified+, defer to prod)
+  3. dbt build (slim CI — only changed models + downstream)
+  4. Post PR comment: model count + test results
+        │
+        ▼ (PR merged to main)
+[staging_deploy.yml]
+  1. Full dbt run + test on STAGING schema
+  2. dbt docs generate → GitHub Pages
+  3. Elementary monitoring run
+        │
+        ▼ (manual trigger + reviewer approval)
+[prod_deploy.yml]
+  1. dbt snapshot (SCD2)
+  2. dbt run → dbt test (PROD target)
+  3. Tag release, upload manifest.json artifact
+  4. Slack notification
+```
+
+---
+
+## Data Quality
+
+Every model has layered quality checks:
+
+| Type | Tool | Example |
+|---|---|---|
+| Generic tests | dbt | `not_null`, `unique`, `relationships`, `accepted_values` |
+| Extended tests | dbt-expectations | `expect_column_values_to_be_between` (review_score 1–5) |
+| Custom generic | Custom macros | `assert_not_negative` (price, freight, revenue) |
+| Custom singular | SQL files in `tests/` | Order total balance, no future dates, freight < order value |
+| Observability | Elementary | Anomaly detection on row counts, column distributions, freshness |
+| Source freshness | dbt | Warn at 24h, error at 48h for batch sources; warn at 5min for streaming |
+| Contracts | dbt | Column-type enforcement on all `marts/core/` models |
+
+---
+
+## Semantic Layer Metrics (MetricFlow)
+
+All metrics are defined once in `models/semantic/_metrics.yml` and queryable via `dbt sl`:
+
+| Metric | Type | Description |
+|---|---|---|
+| `gross_merchandise_value` | simple | Total GMV (excludes canceled orders) |
+| `average_order_value` | ratio | GMV / delivered order count |
+| `net_revenue` | derived | GMV − freight value |
+| `monthly_active_customers` | simple | Distinct customers with an order |
+| `customer_lifetime_value` | ratio | Total GMV / distinct customers |
+| `on_time_delivery_rate` | ratio | On-time delivered / total delivered |
+| `average_review_score` | simple | Mean star rating |
+| `cart_to_purchase_rate` | ratio | Sessions with purchase / sessions with cart add |
+
+```bash
+# Query metrics from CLI
+dbt sl query --metrics gross_merchandise_value --group-by order__order_date__month
+```
+
+---
+
+## Streamlit Dashboard Pages
+
+| Page | Data Source | Key Visuals |
+|---|---|---|
+| Revenue Trends | `fct_orders` | GMV by month, AOV trend, YoY comparison |
+| Customer Cohorts | `mkt_customer_cohorts` | Retention heatmap by acquisition month |
+| Seller Leaderboard | `dim_sellers` + `fct_reviews` | Top sellers by GMV, review score, on-time rate |
+| Real-Time Orders | `RT_ORDER_METRICS` (Dynamic Table) | Live funnel, 5-min lag, auto-refresh |
+| AI Sentiment | `fct_reviews` | Cortex sentiment distribution, trend vs star ratings |
+
+---
+
+## Architecture Decisions
+
+See `docs/adr/` for full decision records. Key decisions:
+
+| Decision | Choice | Reason |
+|---|---|---|
+| 3 databases vs 3 schemas | 3 databases (RAW/TRANSFORM/PROD) | Clean RBAC — CI role can't accidentally touch PROD |
+| Intermediate materialization | Ephemeral | Avoids redundant storage; composes into marts at compile time |
+| Fact table incremental strategy | Merge + `incremental_predicates` | Handles late arrivals; predicates limit scan to 3-day window |
+| Snowpipe trigger | REST API (not auto-ingest) | No cloud storage event infrastructure needed for portfolio |
+| Streamlit hosting | Snowflake native | Inherits RBAC session; zero credential management |
+| Cortex vs external ML | Cortex | No data movement; scores computed at the data layer |
+
+---
+
+## What This Demonstrates
+
+| Skill | Where |
+|---|---|
+| Snowflake administration | RBAC, warehouses, resource monitors, time travel |
+| Batch ingestion | Snowpipe with REST trigger, internal stages |
+| Streaming ingestion | Snowpipe Streaming SDK, Streams, Tasks |
+| Dimensional modeling | Star schema, SCD2 snapshots, surrogate keys |
+| dbt incremental models | Merge strategy + `incremental_predicates` |
+| dbt testing | Generic, singular, dbt-expectations, contracts |
+| Data observability | Elementary, source freshness SLAs |
+| Semantic layer | MetricFlow metrics and semantic models |
+| AI/ML in the warehouse | Cortex SENTIMENT, COMPLETE, CLASSIFY_TEXT |
+| CI/CD engineering | Slim CI, state-based comparison, approval gates |
+| Cost engineering | Workload-separated warehouses, incremental predicates, resource monitors |
+| Documentation | dbt docs, column descriptions, ADRs |
+
+---
+
+## License
+
+MIT — use freely for portfolio, learning, and interview preparation.
+
+---
+
+## Dataset Credit
+
+Olist, "Brazilian E-Commerce Public Dataset by Olist", Kaggle, 2018.
+Available at: https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce
+Licensed under CC BY-NC-SA 4.0.
